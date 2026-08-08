@@ -763,7 +763,7 @@ pub struct GeanyApp {
     pub theme: Theme, pub theme_colors: ThemeColors,
     pub find: FindReplace, pub show_find: bool, pub show_goto: bool, pub goto_line: String,
     pub fold: FoldState, pub bracket: Option<BracketHighlight>,
-    pub menu: Option<Menu>, pub line_numbers: bool, pub word_wrap: bool,
+    pub menu: Option<Menu>, pub menu_anchor: egui::Pos2, pub line_numbers: bool, pub word_wrap: bool,
 }
 
 impl GeanyApp {
@@ -792,6 +792,7 @@ impl GeanyApp {
             fold: FoldState::new(),
             bracket: None,
             menu: None,
+            menu_anchor: egui::pos2(0.0, 0.0),
             line_numbers: true,
             word_wrap: false,
         };
@@ -983,8 +984,16 @@ fn menu_bar(app: &mut GeanyApp, ui: &mut Ui) {
         ("Plugins", Menu::Plugins),
         ("Help", Menu::Help),
     ] {
-        if ui.selectable_label(app.menu == Some(m), n).clicked() {
-            app.menu = if app.menu == Some(m) { None } else { Some(m) };
+        let resp = ui.selectable_label(app.menu == Some(m), n);
+        if resp.clicked() {
+            if app.menu == Some(m) {
+                app.menu = None;
+            } else {
+                // Anchor the dropdown at the bottom-left of the clicked button.
+                let rect = resp.rect;
+                app.menu_anchor = egui::pos2(rect.left(), rect.bottom());
+                app.menu = Some(m);
+            }
         }
     }
 }
@@ -1172,14 +1181,16 @@ impl eframe::App for GeanyApp {
             });
         });
 
-        // Menu dropdown anchored under the pointer
+        // Menu dropdown anchored under the button that opened it (fixed position).
         if let Some(m) = self.menu {
-            let pos = ctx.input(|i| i.pointer.hover_pos()).unwrap_or(egui::pos2(20.0, 60.0));
+            let anchor = self.menu_anchor;
             Window::new(format!("{:?}", m))
                 .collapsible(false)
                 .resizable(false)
+                .movable(false)
+                .title_bar(false)
                 .auto_sized()
-                .anchor(egui::Align2::LEFT_TOP, [pos.x, pos.y + 20.0])
+                .anchor(egui::Align2::LEFT_TOP, [anchor.x, anchor.y])
                 .show(ctx, |ui| menu_dropdown(self, ui, m));
         }
 

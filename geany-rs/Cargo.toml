@@ -1,15 +1,18 @@
 [package]
 name = "geany-rs"
-version = "0.1.0"
+version = "0.6.1"
 edition = "2024"
-description = "A fast and lightweight IDE - Built with Rust and egui"
+description = "A fast and lightweight IDE built with Rust and egui"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/jackkey143084/RustGeany_version"
+keywords = ["ide", "editor", "egui", "geany"]
+categories = ["development-tools", "gui"]
 
 [dependencies]
 eframe = "0.32"
 egui = "0.32"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-parking_lot = "0.12"
 dirs = "6"
 rfd = "0.15"           # Native file dialogs
 regex = "1"            # For find/replace and symbol parsing
@@ -18,3 +21,7 @@ whoami = "1"           # For terminal username
 [profile.release]
 opt-level = 3
 lto = true
+
+[lints.clippy]
+collapsible_if = "warn"
+field_reassign_with_default = "warn"

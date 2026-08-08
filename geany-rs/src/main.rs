@@ -1,22 +1,23 @@
-//! Geany-Rs - Complete IDE in Rust with egui
-//! Version 0.6.0 - Final Polish Edition
+//! Geany-Rs - a lightweight IDE built with Rust and egui.
 //!
-//! All features implemented:
-//! ✅ Project Management (.geany files)
-//! ✅ Auto-completion (keywords + symbols)
-//! ✅ Plugin System
-//! ✅ Macros (record/playback)
-//! ✅ Code Folding (clickable UI)
-//! ✅ Bracket Matching (visual)
-//! ✅ Syntax Highlighting
-//! ✅ Auto-indent
-//! ✅ Multiple themes
+//! Features:
+//! - Project management (.geany project files)
+//! - Auto-completion (language keywords + parsed symbols)
+//! - Plugin system
+//! - Macros (record / playback)
+//! - Code folding (clickable gutter)
+//! - Bracket matching
+//! - Syntax highlighting
+//! - Auto-indent
+//! - Multiple themes
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use egui::{Align, Color32, ComboBox, FontId, RichText, ScrollArea, TextEdit, TopBottomPanel, SidePanel, CentralPanel, Ui, Window, Sense};
+use egui::{Align, CentralPanel, Color32, ComboBox, FontId, RichText, ScrollArea, SidePanel, TextEdit, TopBottomPanel, Ui, Window};
 use regex::Regex;
 use std::process::{Command, Stdio};
+
+const VERSION: &str = "0.6.1";
 
 // ============================================================================
 // FILE DIALOGS
@@ -156,7 +157,7 @@ impl SyntaxHighlight {
     pub fn for_filetype(ft: Filetype) -> Self {
         match ft {
             Filetype::Rust => Self {
-                keywords: vec!["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "macro_rules!", "unsafe"],
+                keywords: vec!["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "macro_rules!"],
                 types: vec!["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc", "HashMap", "HashSet"],
                 builtins: vec!["println!", "print!", "eprintln!", "eprint!", "format!", "vec!", "panic!", "assert!", "debug_assert!", "todo!", "unimplemented!", "unreachable!", "dbg!", "include_str!", "env!"],
             },
@@ -202,74 +203,104 @@ pub struct FoldState {
     pub hovered_line: Option<usize>,
 }
 
+impl Default for FoldState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FoldState {
-    pub fn new() -> Self { Self { regions: Vec::new(), hovered_line: None } }
-    
+    pub fn new() -> Self {
+        Self { regions: Vec::new(), hovered_line: None }
+    }
+
+    /// Scan brace nesting to discover foldable blocks (line ranges).
+    /// Each region is `[start, end]` inclusive in 0-based line indices.
     pub fn parse(&mut self, content: &str) {
         self.regions.clear();
         let lines: Vec<&str> = content.lines().collect();
-        let mut stack: Vec<(usize, usize, usize)> = Vec::new();
-        
+        if lines.is_empty() {
+            return;
+        }
+        // Stack of (start_line, brace_depth_at_open) for currently open blocks.
+        let mut stack: Vec<usize> = Vec::new();
+        // Track per-line cumulative brace depth to find block end precisely.
+        let mut depth: i64 = 0;
+
         for (i, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
-            let opens = trimmed.matches('{').count();
-            let closes = trimmed.matches('}').count();
-            
-            if opens > 0 {
-                let net = opens - closes;
-                if net > 0 {
-                    stack.push((i, opens, closes));
-                } else if net < 0 {
-                    while closes > 0 {
-                        if let Some((start, o, c)) = stack.pop() {
-                            let level = stack.len();
-                            self.regions.push(FoldRegion { start, end: i, collapsed: false, level });
-                            if closes > 1 { stack.push((start, o, closes - 1)); }
-                        } else { break; }
-                    }
+            // Ignore braces inside line comments (rust/c-style). Very small heuristic.
+            let code = match trimmed.find("//") {
+                Some(pos) => &trimmed[..pos],
+                None => trimmed,
+            };
+            let opens = code.matches('{').count();
+            let closes = code.matches('}').count();
+
+            let depth_before = depth;
+            depth += opens as i64 - closes as i64;
+
+            // A new block opens when this line increases the depth.
+            if depth > depth_before {
+                stack.push(i);
+            }
+            // Block(s) close when depth decreases. Pop and record each closed block.
+            let mut decrease = depth_before - depth;
+            while decrease > 0 {
+                if let Some(start) = stack.pop() {
+                    self.regions.push(FoldRegion {
+                        start,
+                        end: i,
+                        collapsed: false,
+                        level: stack.len(),
+                    });
+                    decrease -= 1;
+                } else {
+                    break;
                 }
             }
         }
-        
-        while let Some((start, _, _)) = stack.pop() {
-            self.regions.push(FoldRegion { start, end: lines.len() - 1, collapsed: false, level: stack.len() });
+
+        // Any unclosed blocks extend to the last line.
+        while let Some(start) = stack.pop() {
+            self.regions.push(FoldRegion {
+                start,
+                end: lines.len() - 1,
+                collapsed: false,
+                level: stack.len(),
+            });
         }
-        
-        self.regions.sort_by_key(|r| r.start);
+
+        self.regions.sort_by_key(|r| (r.start, r.end));
     }
-    
+
     pub fn toggle(&mut self, line: usize) {
         if let Some(r) = self.regions.iter_mut().find(|r| r.start == line) {
             r.collapsed = !r.collapsed;
         }
     }
-    
+
+    /// Describe the visibility of each source line given the current collapse state.
     pub fn get_visual_lines(&self, total: usize) -> Vec<VisualLine> {
-        let mut result = Vec::new();
-        let mut hidden = 0usize;
-        let mut collapsed_ranges: Vec<(usize, usize)> = self.regions.iter().filter(|r| r.collapsed).map(|r| (r.start, r.end)).collect();
-        
+        let mut result = Vec::with_capacity(total);
+        // Lines inside a collapsed region (exclusive of its start) are hidden.
+        let collapsed: Vec<&FoldRegion> = self.regions.iter().filter(|r| r.collapsed).collect();
+
         for i in 0..total {
-            let is_hidden = hidden > 0;
             let fold_start = self.regions.iter().find(|r| r.start == i);
-            
+            let fold_end = self.regions.iter().any(|r| r.end == i);
+            let is_hidden = collapsed.iter().any(|r| i > r.start && i <= r.end);
+
             result.push(VisualLine {
                 line: i,
                 visible: !is_hidden,
                 is_fold_start: fold_start.is_some(),
                 fold_collapsed: fold_start.map(|r| r.collapsed).unwrap_or(false),
-                fold_end: self.regions.iter().find(|r| r.end == i).is_some(),
+                fold_end,
                 level: fold_start.map(|r| r.level).unwrap_or(0),
             });
-            
-            if let Some(r) = self.regions.iter().find(|r| r.start == i) {
-                if r.collapsed { hidden += r.end - r.start; }
-            }
-            if hidden > 0 && self.regions.iter().any(|r| r.end == i && r.collapsed) {
-                hidden = hidden.saturating_sub(i);
-            }
         }
-        
+
         result
     }
 }
@@ -376,6 +407,12 @@ impl CompletionKind {
 
 pub struct AutoCompleter { pub enabled: bool, pub show: bool, pub items: Vec<CompletionItem>, pub selected: usize }
 
+impl Default for AutoCompleter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AutoCompleter {
     pub fn new() -> Self { Self { enabled: true, show: false, items: Vec::new(), selected: 0 } }
     
@@ -393,7 +430,7 @@ impl AutoCompleter {
         self.selected = 0;
         
         let word: String = content.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>().chars().rev().collect();
-        if word.len() < 1 { self.show = false; return; }
+        if word.is_empty() { self.show = false; return; }
         
         for (label, insert, detail) in Self::keywords(ft) {
             if label.to_lowercase().starts_with(&word.to_lowercase()) {
@@ -410,8 +447,16 @@ impl AutoCompleter {
         self.show = !self.items.is_empty();
     }
     
-    pub fn next(&mut self) { if !self.items.is_empty() { self.selected = (self.selected + 1) % self.items.len(); } }
-    pub fn prev(&mut self) { if !self.items.is_empty() { self.selected = self.selected.saturating_sub(1); if self.selected == 0 { self.selected = self.items.len() - 1; } } }
+    pub fn next(&mut self) {
+        if !self.items.is_empty() {
+            self.selected = (self.selected + 1) % self.items.len();
+        }
+    }
+    pub fn prev(&mut self) {
+        if !self.items.is_empty() {
+            self.selected = if self.selected == 0 { self.items.len() - 1 } else { self.selected - 1 };
+        }
+    }
     pub fn insert(&self) -> Option<String> { self.items.get(self.selected).map(|i| i.insert.clone()) }
 }
 
@@ -432,13 +477,61 @@ impl Macro { pub fn new(n: &str) -> Self { Self { name: n.to_string(), actions: 
 
 pub struct MacroManager { pub recording: bool, pub current: Option<Macro>, pub saved: Vec<Macro>, pub count: usize }
 
+impl Default for MacroManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MacroManager {
     pub fn new() -> Self { Self { recording: false, current: None, saved: Vec::new(), count: 0 } }
-    
-    pub fn start(&mut self) { self.recording = true; self.current = Some(Macro::new(&format!("Macro {}", self.saved.len() + 1))); self.count = 0; }
-    pub fn stop(&mut self) -> Option<Macro> { self.recording = false; if let Some(mut m) = self.current.take() { m.actions.retain(|a| !matches!(a.kind, MacroActionKind::Undo | MacroActionKind::Redo)); if !m.actions.is_empty() { self.saved.push(m.clone()); return Some(m); } } None }
-    pub fn record(&mut self, kind: MacroActionKind, text: Option<String>) { if self.recording { self.count += 1; if let Some(ref mut m) = self.current { m.actions.push(MacroAction { kind, text }); } } }
-    pub fn execute(&self, content: &str) -> String { let mut r = content.to_string(); for a in &self.saved.last().map(|m| &m.actions).unwrap_or(&vec![]) { match a.kind { MacroActionKind::Insert => { if let Some(ref t) = a.text { r.push_str(t); } } MacroActionKind::NewLine => { r.push('\n'); } MacroActionKind::Tab => { r.push_str("    "); } _ => {} } } r }
+
+    pub fn start(&mut self) {
+        self.recording = true;
+        self.current = Some(Macro::new(&format!("Macro {}", self.saved.len() + 1)));
+        self.count = 0;
+    }
+
+    pub fn stop(&mut self) -> Option<Macro> {
+        self.recording = false;
+        if let Some(mut m) = self.current.take() {
+            m.actions.retain(|a| !matches!(a.kind, MacroActionKind::Undo | MacroActionKind::Redo));
+            if !m.actions.is_empty() {
+                self.saved.push(m.clone());
+                return Some(m);
+            }
+        }
+        None
+    }
+
+    pub fn record(&mut self, kind: MacroActionKind, text: Option<String>) {
+        if self.recording {
+            self.count += 1;
+            if let Some(m) = self.current.as_mut() {
+                m.actions.push(MacroAction { kind, text });
+            }
+        }
+    }
+
+    /// Replay the most recently recorded macro against `content`, returning the new text.
+    pub fn execute(&self, content: &str) -> String {
+        let mut r = content.to_string();
+        if let Some(m) = self.saved.last() {
+            for a in &m.actions {
+                match a.kind {
+                    MacroActionKind::Insert => {
+                        if let Some(t) = a.text.as_ref() {
+                            r.push_str(t);
+                        }
+                    }
+                    MacroActionKind::NewLine => r.push('\n'),
+                    MacroActionKind::Tab => r.push_str("    "),
+                    _ => {}
+                }
+            }
+        }
+        r
+    }
 }
 
 // ============================================================================
@@ -450,15 +543,22 @@ pub struct Plugin { pub name: String, pub desc: String, pub author: String, pub 
 
 pub struct PluginManager { pub plugins: Vec<Plugin> }
 
+impl Default for PluginManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PluginManager {
     pub fn new() -> Self {
-        let mut m = Self { plugins: vec![
-            Plugin { name: "CodeFormatter".into(), desc: "Auto-format code on save".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
-            Plugin { name: "BracketHighlighter".into(), desc: "Highlight matching brackets".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
-            Plugin { name: "TodoViewer".into(), desc: "Show TODO/FIXME in sidebar".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
-            Plugin { name: "AutoSave".into(), desc: "Auto-save every 60 seconds".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
-        ]};
-        m
+        Self {
+            plugins: vec![
+                Plugin { name: "CodeFormatter".into(), desc: "Auto-format code on save".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
+                Plugin { name: "BracketHighlighter".into(), desc: "Highlight matching brackets".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
+                Plugin { name: "TodoViewer".into(), desc: "Show TODO/FIXME in sidebar".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
+                Plugin { name: "AutoSave".into(), desc: "Auto-save every 60 seconds".into(), author: "Geany-Rs".into(), version: "1.0.0".into(), enabled: false },
+            ],
+        }
     }
 }
 
@@ -540,8 +640,19 @@ impl Document {
 
 pub struct Terminal { pub visible: bool, pub history: Vec<String>, pub dir: String, pub input: String }
 
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            history: Vec::new(),
+            dir: ".".to_string(),
+            input: String::new(),
+        }
+    }
+}
+
 impl Terminal {
-    pub fn new() -> Self { let home = dirs::home_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".to_string()); Self { visible: false, history: vec!["Geany-Rs Terminal v0.6.0".to_string(), "Type 'help' for commands".to_string()], dir: home, input: String::new() } }
+    pub fn new() -> Self { let home = dirs::home_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".to_string()); Self { visible: false, history: vec![format!("Geany-Rs Terminal v{}", VERSION), "Type 'help' for commands".to_string()], dir: home, input: String::new() } }
     pub fn exec(&mut self, cmd: &str, app: &mut GeanyApp) {
         if cmd.trim().is_empty() { return; }
         self.history.push(format!("$ {}", cmd));
@@ -577,6 +688,12 @@ impl Terminal {
 
 #[derive(Debug, Clone)]
 pub struct FindReplace { pub search: String, pub replace: String, pub case_sens: bool, pub whole_word: bool, pub regex: bool }
+
+impl Default for FindReplace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl FindReplace { pub fn new() -> Self { Self { search: String::new(), replace: String::new(), case_sens: false, whole_word: false, regex: false } }
     pub fn search(&self, content: &str) -> Vec<usize> {
@@ -653,47 +770,222 @@ impl GeanyApp {
     pub fn new(_: &eframe::CreationContext<'_>) -> Self {
         let theme = Theme::Dark;
         let mut app = Self {
-            docs: vec![Document::new(1)], active: Some(0), project: None,
-            sidebar: true, sidebar_tab: SidebarTab::Files,
-            messages: vec!["Geany-Rs v0.6.0 - Complete IDE!".to_string(), "All features: Folding, Brackets, Themes, Syntax".to_string()],
-            terminal: Terminal::new(), completer: AutoCompleter::new(), macros: MacroManager::new(),
+            docs: vec![Document::new(1)],
+            active: Some(0),
+            project: None,
+            sidebar: true,
+            sidebar_tab: SidebarTab::Files,
+            messages: vec![
+                format!("Geany-Rs v{} - Rust + egui IDE", VERSION),
+                "Features: folding, brackets, themes, syntax, completion".to_string(),
+            ],
+            terminal: Terminal::new(),
+            completer: AutoCompleter::new(),
+            macros: MacroManager::new(),
             plugins: PluginManager::new(),
-            theme, theme_colors: ThemeColors::from_theme(theme),
-            find: FindReplace::new(), show_find: false, show_goto: false, goto_line: String::new(),
-            fold: FoldState::new(), bracket: None,
-            menu: None, line_numbers: true, word_wrap: false,
+            theme,
+            theme_colors: ThemeColors::from_theme(theme),
+            find: FindReplace::new(),
+            show_find: false,
+            show_goto: false,
+            goto_line: String::new(),
+            fold: FoldState::new(),
+            bracket: None,
+            menu: None,
+            line_numbers: true,
+            word_wrap: false,
         };
-        if let Some(d) = app.docs.first_mut() { d.content = include_str!("example.rs").to_string(); d.ft = Filetype::Rust; d.name = "example.rs".to_string(); }
+        if let Some(d) = app.docs.first_mut() {
+            d.content = include_str!("example.rs").to_string();
+            d.ft = Filetype::Rust;
+            d.name = "example.rs".to_string();
+        }
         app.fold.parse(&app.docs[0].content);
         app
     }
-    
-    fn log(&mut self, m: impl Into<String>) { self.messages.push(m.into()); if self.messages.len() > 100 { self.messages.remove(0); } }
-    fn new_doc(&mut self) { let id = self.docs.len() + 1; self.docs.push(Document::new(id)); self.active = Some(self.docs.len() - 1); }
-    fn close_doc(&mut self, i: usize) { if self.docs.len() > 1 { self.docs.remove(i); if let Some(a) = self.active { if a >= i && a > 0 { self.active = Some(a - 1); } else if a >= self.docs.len() { self.active = Some(self.docs.len() - 1); } } } }
+
+    fn log(&mut self, m: impl Into<String>) {
+        self.messages.push(m.into());
+        if self.messages.len() > 100 {
+            self.messages.remove(0);
+        }
+    }
+
+    fn new_doc(&mut self) {
+        let id = self.docs.len() + 1;
+        self.docs.push(Document::new(id));
+        self.active = Some(self.docs.len() - 1);
+    }
+
+    fn close_doc(&mut self, i: usize) {
+        if self.docs.len() > 1 {
+            self.docs.remove(i);
+            if let Some(a) = self.active {
+                self.active = Some(if a >= i && a > 0 { a - 1 } else if a >= self.docs.len() { self.docs.len() - 1 } else { a });
+            }
+        }
+    }
+
     fn open_file(&mut self) {
         if let Some(p) = file_dialogs::open_file() {
             let s = p.to_string_lossy().to_string();
-            if s.ends_with(".geany") { if let Ok(pr) = GeanyProject::load(&s) { self.project = Some(pr); self.log(format!("Opened: {}", pr.name)); } }
-            else if let Ok(c) = std::fs::read_to_string(&s) { let mut d = Document::from_file(&s, c); d.id = self.docs.len() + 1; self.docs.push(d); self.active = Some(self.docs.len() - 1); self.fold.parse(&self.docs.last().unwrap().content); self.log(format!("Opened: {}", s)); }
+            if s.ends_with(".geany") {
+                if let Ok(pr) = GeanyProject::load(&s) {
+                    self.project = Some(pr.clone());
+                    self.log(format!("Opened project: {}", pr.name));
+                }
+            } else if let Ok(c) = std::fs::read_to_string(&s) {
+                let mut d = Document::from_file(&s, c);
+                d.id = self.docs.len() + 1;
+                self.docs.push(d);
+                self.active = Some(self.docs.len() - 1);
+                let content = self.docs.last().unwrap().content.clone();
+                self.fold.parse(&content);
+                self.log(format!("Opened: {}", s));
+            }
         }
     }
+
     fn save_file(&mut self) {
         if let Some(i) = self.active {
             let d = &mut self.docs[i];
-            let n = d.path.as_ref().map(|p| std::path::Path::new(p).file_name().unwrap().to_string_lossy().to_string()).unwrap_or_else(|| d.name.clone());
-            if let Some(p) = file_dialogs::save_file(&n) { let s = p.to_string_lossy().to_string(); if std::fs::write(&s, &d.content).is_ok() { d.path = Some(s.clone()); d.modified = false; d.name = std::path::Path::new(&s).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(); self.log(format!("Saved: {}", s)); } }
+            let n = d
+                .path
+                .as_ref()
+                .map(|p| std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| d.name.clone()))
+                .unwrap_or_else(|| d.name.clone());
+            if let Some(p) = file_dialogs::save_file(&n) {
+                let s = p.to_string_lossy().to_string();
+                if std::fs::write(&s, &d.content).is_ok() {
+                    d.path = Some(s.clone());
+                    d.modified = false;
+                    d.name = std::path::Path::new(&s)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    self.log(format!("Saved: {}", s));
+                }
+            }
         }
     }
-    fn save_project(&mut self) { if let Some(ref p) = self.project { if let Some(path) = file_dialogs::save_project() { let s = path.to_string_lossy().to_string(); if p.save(&s).is_ok() { self.log(format!("Project saved: {}", s)); } } } }
-    fn open_project(&mut self) { if let Some(p) = file_dialogs::pick_folder() { let s = p.to_string_lossy().to_string(); let mut pr = GeanyProject::default(); pr.name = std::path::Path::new(&s).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "Project".to_string()); pr.base_path = s.clone(); self.project = Some(pr); self.log(format!("Opened: {}", s)); } }
-    fn new_project(&mut self) { self.project = Some(GeanyProject::default()); self.log("New project created"); }
+
+    fn save_project(&mut self) {
+        if let Some(p) = self.project.as_ref()
+            && let Some(path) = file_dialogs::save_project() {
+                let s = path.to_string_lossy().to_string();
+                if p.save(&s).is_ok() {
+                    self.log(format!("Project saved: {}", s));
+                }
+            }
+    }
+
+    fn open_project(&mut self) {
+        if let Some(p) = file_dialogs::pick_folder() {
+            let s = p.to_string_lossy().to_string();
+            let name = std::path::Path::new(&s)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Project".to_string());
+            let pr = GeanyProject {
+                name,
+                base_path: s.clone(),
+                ..Default::default()
+            };
+            self.project = Some(pr);
+            self.log(format!("Opened: {}", s));
+        }
+    }
+
+    fn new_project(&mut self) {
+        self.project = Some(GeanyProject::default());
+        self.log("New project created");
+    }
+
+    /// Replay the last macro into the active document (if any).
+    fn run_last_macro(&mut self) {
+        if let Some(i) = self.active {
+            let new_content = self.macros.execute(&self.docs[i].content);
+            if let Some(d) = self.docs.get_mut(i) {
+                d.content = new_content;
+                d.modified = true;
+                self.fold.parse(&d.content);
+            }
+        }
+    }
+
+    /// Insert a completion snippet into the active document.
+    fn insert_completion(&mut self) {
+        if let Some(t) = self.completer.insert()
+            && let Some(i) = self.active
+                && let Some(d) = self.docs.get_mut(i) {
+                    d.content.push_str(&t);
+                    d.modified = true;
+                    self.fold.parse(&d.content);
+                }
+        self.completer.show = false;
+    }
+
+    /// Apply the active document's first build command (F8).
+    fn build_first(&mut self) {
+        if let Some(i) = self.active {
+            let (cmd, path) = {
+                let d = &self.docs[i];
+                let cmd = BuildSystem::cmds(d.ft).first().map(|(_, c)| c.to_string());
+                (cmd, d.path.clone())
+            };
+            if let Some(cmd) = cmd {
+                BuildSystem::exec(&BuildSystem::expand(&cmd, &path), self);
+            }
+        }
+    }
+
+    /// Apply the active document's second (or fallback first) build command (F9).
+    fn build_run(&mut self) {
+        if let Some(i) = self.active {
+            let (cmd, path) = {
+                let d = &self.docs[i];
+                let cmds = BuildSystem::cmds(d.ft);
+                let cmd = cmds.get(1).or_else(|| cmds.first()).map(|(_, c)| c.to_string());
+                (cmd, d.path.clone())
+            };
+            if let Some(cmd) = cmd {
+                BuildSystem::exec(&BuildSystem::expand(&cmd, &path), self);
+            }
+        }
+    }
+
+    /// Trigger auto-completion from the active document's current text.
+    fn trigger_completion(&mut self) {
+        if !self.completer.enabled {
+            return;
+        }
+        if let Some(i) = self.active {
+            let (content, ft) = {
+                let d = &self.docs[i];
+                (d.content.clone(), d.ft)
+            };
+            let syms = SymbolParser::parse(&content, ft);
+            self.completer.trigger(&content, ft, &SymbolParser::names(&syms));
+        }
+    }
 }
 
 fn menu_bar(app: &mut GeanyApp, ui: &mut Ui) {
-    for (n, m) in [("File", Menu::File), ("Project", Menu::Project), ("Edit", Menu::Edit), ("View", Menu::View), ("Search", Menu::Search), ("Build", Menu::Build), ("Tools", Menu::Tools), ("Macros", Menu::Macros), ("Plugins", Menu::Plugins), ("Help", Menu::Help)] {
-        let txt = RichText::new(n);
-        if ui.selectable_label(app.menu == Some(m), txt).clicked() { app.menu = if app.menu == Some(m) { None } else { Some(m) }; }
+    for (n, m) in [
+        ("File", Menu::File),
+        ("Project", Menu::Project),
+        ("Edit", Menu::Edit),
+        ("View", Menu::View),
+        ("Search", Menu::Search),
+        ("Build", Menu::Build),
+        ("Tools", Menu::Tools),
+        ("Macros", Menu::Macros),
+        ("Plugins", Menu::Plugins),
+        ("Help", Menu::Help),
+    ] {
+        if ui.selectable_label(app.menu == Some(m), n).clicked() {
+            app.menu = if app.menu == Some(m) { None } else { Some(m) };
+        }
     }
 }
 
@@ -706,14 +998,21 @@ fn menu_dropdown(app: &mut GeanyApp, ui: &mut Ui, m: Menu) {
             if ui.button("💾 Save       Ctrl+S").clicked() { app.save_file(); app.menu = None; }
             if ui.button("💾 Save As").clicked() { app.save_file(); app.menu = None; }
             ui.separator();
-            if ui.button("✕ Close      Ctrl+W").clicked() { if let Some(i) = app.active { app.close_doc(i); } app.menu = None; }
+            if ui.button("✕ Close      Ctrl+W").clicked() {
+                if let Some(i) = app.active { app.close_doc(i); }
+                app.menu = None;
+            }
         }
         Menu::Project => {
             if ui.button("📁 New Project").clicked() { app.new_project(); app.menu = None; }
             if ui.button("💾 Save Project").clicked() { app.save_project(); app.menu = None; }
             if ui.button("📂 Open Folder").clicked() { app.open_project(); app.menu = None; }
             ui.separator();
-            if let Some(ref p) = app.project { ui.label(RichText::new(format!("📁 {}", p.name)).strong()); } else { ui.label("No project"); }
+            if let Some(p) = app.project.as_ref() {
+                ui.label(RichText::new(format!("📁 {}", p.name)).strong());
+            } else {
+                ui.label("No project");
+            }
         }
         Menu::Edit => {
             if ui.button("↩ Undo").clicked() { app.macros.record(MacroActionKind::Undo, None); app.menu = None; }
@@ -729,14 +1028,29 @@ fn menu_dropdown(app: &mut GeanyApp, ui: &mut Ui, m: Menu) {
             if ui.button(if app.word_wrap { "✓ Word Wrap" } else { "Word Wrap" }).clicked() { app.word_wrap = !app.word_wrap; }
             ui.separator();
             ui.label("Theme:");
-            for t in Theme::all() { if ui.button(t.name()).clicked() { app.theme = t; app.theme_colors = ThemeColors::from_theme(t); app.menu = None; } }
+            for t in Theme::all() {
+                if ui.button(t.name()).clicked() {
+                    app.theme = t;
+                    app.theme_colors = ThemeColors::from_theme(t);
+                    app.menu = None;
+                }
+            }
         }
         Menu::Search => {
             if ui.button("🔍 Find      Ctrl+F").clicked() { app.show_find = !app.show_find; app.menu = None; }
             if ui.button("📍 Go to Line Ctrl+G").clicked() { app.show_goto = true; app.menu = None; }
         }
         Menu::Build => {
-            if let Some(i) = app.active { let d = &app.docs[i]; for (lbl, cmd) in BuildSystem::cmds(d.ft) { if ui.button(lbl).clicked() { BuildSystem::exec(&BuildSystem::expand(cmd, &d.path), app); app.menu = None; } } }
+            if let Some(i) = app.active {
+                let cmds: Vec<(&'static str, &'static str)> = BuildSystem::cmds(app.docs[i].ft);
+                for (lbl, cmd) in cmds {
+                    let path = app.docs[i].path.clone();
+                    if ui.button(lbl).clicked() {
+                        BuildSystem::exec(&BuildSystem::expand(cmd, &path), app);
+                        app.menu = None;
+                    }
+                }
+            }
         }
         Menu::Tools => {
             if ui.button(if app.terminal.visible { "✓ Terminal" } else { "🖥 Terminal" }).clicked() { app.terminal.visible = !app.terminal.visible; }
@@ -744,23 +1058,52 @@ fn menu_dropdown(app: &mut GeanyApp, ui: &mut Ui, m: Menu) {
         }
         Menu::Macros => {
             if ui.button(if app.macros.recording { "⏹ Stop" } else { "⏺ Record" }).clicked() {
-                if app.macros.recording { if let Some(m) = app.macros.stop() { app.log(format!("Saved: {} ({} actions)", m.name, m.actions.len())); } }
-                else { app.macros.start(); app.log("Recording..."); }
+                if app.macros.recording {
+                    if let Some(m) = app.macros.stop() {
+                        app.log(format!("Saved: {} ({} actions)", m.name, m.actions.len()));
+                    }
+                } else {
+                    app.macros.start();
+                    app.log("Recording...");
+                }
             }
             ui.separator();
-            for (i, m) in app.macros.saved.iter().enumerate() { ui.horizontal(|ui| { if ui.button(format!("▶ {}", m.name)).clicked() { if let Some(d) = app.docs.get_mut(app.active?) { d.content = app.macros.execute(&d.content); } } if ui.button("🗑").clicked() { app.macros.saved.remove(i); } }); }
-            if app.macros.recording { ui.separator(); ui.label(RichText::new(format!("⏺ {} actions", app.macros.count)).color(Color32::from_rgb(255, 100, 100))); }
+            let mut remove: Option<usize> = None;
+            let mut run = false;
+            for (i, m) in app.macros.saved.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.button(format!("▶ {}", m.name)).clicked() { run = true; }
+                    if ui.button("🗑").clicked() { remove = Some(i); }
+                });
+            }
+            if run { app.run_last_macro(); }
+            if let Some(i) = remove { app.macros.saved.remove(i); }
+            if app.macros.recording {
+                ui.separator();
+                ui.label(RichText::new(format!("⏺ {} actions", app.macros.count)).color(Color32::from_rgb(255, 100, 100)));
+            }
         }
         Menu::Plugins => {
-            for (i, p) in app.plugins.plugins.iter_mut().enumerate() {
-                let mut en = p.enabled;
-                if ui.checkbox(&mut en, &p.name).changed() { app.plugins.plugins[i].enabled = en; app.log(format!("Plugin '{}' {}", p.name, if en { "enabled" } else { "disabled" })); }
-                ui.label(RichText::new(&p.desc).small().color(Color32::GRAY));
+            let count = app.plugins.plugins.len();
+            for idx in 0..count {
+                let (name, desc, enabled) = {
+                    let p = &app.plugins.plugins[idx];
+                    (p.name.clone(), p.desc.clone(), p.enabled)
+                };
+                let mut new_enabled = enabled;
+                let changed = ui
+                    .horizontal(|ui| ui.checkbox(&mut new_enabled, &name).changed())
+                    .inner;
+                if changed {
+                    app.plugins.plugins[idx].enabled = new_enabled;
+                    app.log(format!("Plugin '{}' {}", name, if new_enabled { "enabled" } else { "disabled" }));
+                }
+                ui.label(RichText::new(&desc).small().color(Color32::GRAY));
             }
         }
         Menu::Help => {
             if ui.button("⌨ Shortcuts").clicked() { app.log("Ctrl+N/O/S/F/G/W | F8/F9 | Ctrl+Space | Ctrl+Shift+R"); app.menu = None; }
-            if ui.button("ℹ About").clicked() { app.log("Geany-Rs v0.6.0 - Rust + egui IDE"); app.menu = None; }
+            if ui.button("ℹ About").clicked() { app.log(format!("Geany-Rs v{} - Rust + egui IDE", VERSION)); app.menu = None; }
         }
     }
 }
@@ -768,26 +1111,43 @@ fn menu_dropdown(app: &mut GeanyApp, ui: &mut Ui, m: Menu) {
 impl eframe::App for GeanyApp {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let mods = ctx.input(|i| i.modifiers);
-        
-        // Shortcuts
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::N)) { self.new_doc(); }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::O)) { self.open_file(); }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::S)) { self.save_file(); }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::F)) { self.show_find = !self.show_find; }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::G)) { self.show_goto = true; }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::W)) { if let Some(i) = self.active { self.close_doc(i); } }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::Space)) { if self.completer.enabled { if let Some(i) = self.active { let d = &self.docs[i]; let s = SymbolParser::parse(&d.content, d.ft); self.completer.trigger(&d.content, d.ft, &SymbolParser::names(&s)); } } }
-        if mods.cmd && ctx.input(|i| i.key_pressed(egui::Key::Shift)) && ctx.input(|i| i.key_pressed(egui::Key::R)) {
-            if self.macros.recording { if let Some(m) = self.macros.stop() { self.log(format!("Saved: {}", m.name)); } } else { self.macros.start(); }
+
+        // Keyboard shortcuts
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::N)) { self.new_doc(); }
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::O)) { self.open_file(); }
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::S)) { self.save_file(); }
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::F)) { self.show_find = !self.show_find; }
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::G)) { self.show_goto = true; }
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::W))
+            && let Some(i) = self.active { self.close_doc(i); }
+        if mods.command && ctx.input(|i| i.key_pressed(egui::Key::Space)) { self.trigger_completion(); }
+        if mods.command && mods.shift && ctx.input(|i| i.key_pressed(egui::Key::R)) {
+            if self.macros.recording {
+                if let Some(m) = self.macros.stop() { self.log(format!("Saved: {}", m.name)); }
+            } else {
+                self.macros.start();
+            }
         }
-        if self.completer.show { if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) { self.completer.next(); } if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) { self.completer.prev(); } if ctx.input(|i| i.key_pressed(egui::Key::Enter)) { if let Some(t) = self.completer.insert() { if let Some(d) = self.docs.get_mut(self.active?) { d.content.push_str(&t); } } self.completer.show = false; } if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.completer.show = false; } }
-        if ctx.input(|i| i.key_pressed(egui::Key::F8)) { if let Some(i) = self.active { let d = &self.docs[i]; if let Some((_, c)) = BuildSystem::cmds(d.ft).first() { BuildSystem::exec(&BuildSystem::expand(c, &d.path), self); } } }
-        if ctx.input(|i| i.key_pressed(egui::Key::F9)) { if let Some(i) = self.active { let d = &self.docs[i]; if let Some((_, c)) = BuildSystem::cmds(d.ft).get(1).or_else(|| BuildSystem::cmds(d.ft).first()) { BuildSystem::exec(&BuildSystem::expand(c, &d.path), self); } } }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.show_find = false; self.show_goto = false; self.menu = None; }
-        
-        ctx.set_visuals(match self.theme { Theme::Dark | Theme::Monokai | Theme::Dracula | Theme::Nord | Theme::Gruvbox => egui::Visuals::dark(), _ => egui::Visuals::light() });
-        
-        // TOP
+        if self.completer.show {
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) { self.completer.next(); }
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) { self.completer.prev(); }
+            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) { self.insert_completion(); }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.completer.show = false; }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F8)) { self.build_first(); }
+        if ctx.input(|i| i.key_pressed(egui::Key::F9)) { self.build_run(); }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_find = false;
+            self.show_goto = false;
+            self.menu = None;
+        }
+
+        ctx.set_visuals(match self.theme {
+            Theme::Dark | Theme::Monokai | Theme::Dracula | Theme::Nord | Theme::Gruvbox => egui::Visuals::dark(),
+            _ => egui::Visuals::light(),
+        });
+
+        // Toolbar + menu bar
         TopBottomPanel::top("toolbar").show(ctx, |ui| {
             menu_bar(self, ui);
             ui.separator();
@@ -796,32 +1156,50 @@ impl eframe::App for GeanyApp {
                 if ui.button("📂").clicked() { self.open_file(); }
                 if ui.button("💾").clicked() { self.save_file(); }
                 ui.separator();
-                if ui.button(if self.macros.recording { "⏹" } else { "⏺" }).on_hover_text("Record Macro").clicked() { if self.macros.recording { if let Some(m) = self.macros.stop() { self.log(format!("Saved: {}", m.name)); } } else { self.macros.start(); } }
+                if ui.button(if self.macros.recording { "⏹" } else { "⏺" }).on_hover_text("Record Macro (Ctrl+Shift+R)").clicked() {
+                    if self.macros.recording {
+                        if let Some(m) = self.macros.stop() { self.log(format!("Saved: {}", m.name)); }
+                    } else {
+                        self.macros.start();
+                    }
+                }
                 ui.separator();
-                if ui.toggle_value(&mut self.sidebar, "📑").clicked() {}
-                if ui.toggle_value(&mut self.terminal.visible, "🖥").clicked() {}
-                ComboBox::from_id_salt("theme").selected_text(self.theme.name()).show_ui(ui, |ui| { for t in Theme::all() { ui.selectable_value(&mut self.theme, t, t.name()); } });
-                if self.theme != Theme::Light { if ui.button("☀️").clicked() { self.theme = Theme::Light; self.theme_colors = ThemeColors::from_theme(Theme::Light); } } else { if ui.button("🌙").clicked() { self.theme = Theme::Dark; self.theme_colors = ThemeColors::from_theme(Theme::Dark); } }
+                ui.toggle_value(&mut self.sidebar, "📑").on_hover_text("Toggle sidebar");
+                ui.toggle_value(&mut self.terminal.visible, "🖥").on_hover_text("Toggle terminal");
+                ComboBox::from_id_salt("theme").selected_text(self.theme.name()).show_ui(ui, |ui| {
+                    for t in Theme::all() { ui.selectable_value(&mut self.theme, t, t.name()); }
+                });
             });
         });
-        
-        // MENU DROPDOWN
+
+        // Menu dropdown anchored under the pointer
         if let Some(m) = self.menu {
-            let pos = ctx.cursor().unwrap();
-            Window::new(format!("{:?}", m)).collapsible(false).resizable(false).anchor(egui::Align2::LEFT_UP, [pos.x, pos.y + 20.0]).show(ctx, |ui| { menu_dropdown(self, ui, m); });
+            let pos = ctx.input(|i| i.pointer.hover_pos()).unwrap_or(egui::pos2(20.0, 60.0));
+            Window::new(format!("{:?}", m))
+                .collapsible(false)
+                .resizable(false)
+                .auto_sized()
+                .anchor(egui::Align2::LEFT_TOP, [pos.x, pos.y + 20.0])
+                .show(ctx, |ui| menu_dropdown(self, ui, m));
         }
-        
-        // SIDEBAR
+
+        // Sidebar
         if self.sidebar {
             SidePanel::left("sidebar").resizable(true).default_width(230.0).show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (tab, icon) in [(SidebarTab::Files, "📁"), (SidebarTab::Symbols, "🔣"), (SidebarTab::Macros, "⏺"), (SidebarTab::Plugins, "🔌"), (SidebarTab::Project, "📁")] {
+                    for (tab, icon) in [
+                        (SidebarTab::Files, "📁"),
+                        (SidebarTab::Symbols, "🔣"),
+                        (SidebarTab::Macros, "⏺"),
+                        (SidebarTab::Plugins, "🔌"),
+                        (SidebarTab::Project, "📁"),
+                    ] {
                         let mut sel = self.sidebar_tab == tab;
-                        if ui.toggle_sized(&mut sel, icon).clicked() { self.sidebar_tab = tab; }
+                        if ui.toggle_value(&mut sel, icon).clicked() { self.sidebar_tab = tab; }
                     }
                 });
                 ui.separator();
-                
+
                 match self.sidebar_tab {
                     SidebarTab::Files => {
                         ScrollArea::vertical().show(ui, |ui| {
@@ -829,7 +1207,7 @@ impl eframe::App for GeanyApp {
                                 let a = self.active == Some(i);
                                 let mut t = RichText::new(&d.name);
                                 if d.modified { t = t.color(Color32::from_rgb(255, 200, 0)); }
-                                if a { t = t.bold(); }
+                                if a { t = t.strong(); }
                                 if ui.selectable_label(a, t).clicked() { self.active = Some(i); }
                             }
                         });
@@ -837,31 +1215,73 @@ impl eframe::App for GeanyApp {
                     SidebarTab::Symbols => {
                         if let Some(i) = self.active {
                             let syms = SymbolParser::parse(&self.docs[i].content, self.docs[i].ft);
-                            if syms.is_empty() { ui.label(RichText::new("No symbols").color(Color32::GRAY)); }
-                            else { ScrollArea::vertical().show(ui, |ui| { for s in &syms { ui.horizontal(|ui| { ui.label(RichText::new(s.kind.icon()).color(s.kind.color())); if ui.link(&s.name).clicked() { self.docs[i].cursor_line = s.line + 1; } }); } }); }
+                            if syms.is_empty() {
+                                ui.label(RichText::new("No symbols").color(Color32::GRAY));
+                            } else {
+                                ScrollArea::vertical().show(ui, |ui| {
+                                    for s in &syms {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(s.kind.icon()).color(s.kind.color()));
+                                            if ui.link(&s.name).clicked()
+                                                && let Some(d) = self.docs.get_mut(i) { d.cursor_line = s.line + 1; }
+                                        });
+                                    }
+                                });
+                            }
                         }
                     }
                     SidebarTab::Macros => {
-                        if self.macros.recording { ui.label(RichText::new(format!("⏺ {} actions", self.macros.count)).color(Color32::from_rgb(255, 100, 100))); } else { ui.label("Not recording"); }
+                        if self.macros.recording {
+                            ui.label(RichText::new(format!("⏺ {} actions", self.macros.count)).color(Color32::from_rgb(255, 100, 100)));
+                        } else {
+                            ui.label("Not recording");
+                        }
                         ui.separator();
-                        if self.macros.saved.is_empty() { ui.label("No macros"); }
-                        else { for (i, m) in self.macros.saved.iter().enumerate() { ui.horizontal(|ui| { if ui.button(format!("▶ {}", m.name)).clicked() { if let Some(d) = self.docs.get_mut(self.active?) { d.content = self.macros.execute(&d.content); } } if ui.button("🗑").clicked() { self.macros.saved.remove(i); } }); } }
+                        if self.macros.saved.is_empty() {
+                            ui.label("No macros");
+                        } else {
+                            let mut remove: Option<usize> = None;
+                            let mut run = false;
+                            for (i, m) in self.macros.saved.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui.button(format!("▶ {}", m.name)).clicked() { run = true; }
+                                    if ui.button("🗑").clicked() { remove = Some(i); }
+                                });
+                            }
+                            if run { self.run_last_macro(); }
+                            if let Some(i) = remove { self.macros.saved.remove(i); }
+                        }
                     }
                     SidebarTab::Plugins => {
-                        for (i, p) in self.plugins.plugins.iter_mut().enumerate() {
-                            let mut en = p.enabled;
-                            if ui.checkbox(&mut en, &p.name).changed() { self.plugins.plugins[i].enabled = en; }
-                            ui.label(RichText::new(&p.desc).small().color(Color32::GRAY));
+                        let count = self.plugins.plugins.len();
+                        for idx in 0..count {
+                            let (name, desc, enabled) = {
+                                let p = &self.plugins.plugins[idx];
+                                (p.name.clone(), p.desc.clone(), p.enabled)
+                            };
+                            let mut new_enabled = enabled;
+                            let changed = ui
+                                .horizontal(|ui| ui.checkbox(&mut new_enabled, &name).changed())
+                                .inner;
+                            if changed {
+                                self.plugins.plugins[idx].enabled = new_enabled;
+                                self.log(format!("Plugin '{}' {}", name, if new_enabled { "enabled" } else { "disabled" }));
+                            }
+                            ui.label(RichText::new(&desc).small().color(Color32::GRAY));
                         }
                     }
                     SidebarTab::Project => {
-                        if let Some(ref p) = self.project { ui.label(RichText::new(&p.name).strong()); } else { ui.label("No project"); }
+                        if let Some(p) = self.project.as_ref() {
+                            ui.label(RichText::new(&p.name).strong());
+                        } else {
+                            ui.label("No project");
+                        }
                     }
                 }
             });
         }
-        
-        // MAIN EDITOR
+
+        // Main editor area
         CentralPanel::default().show(ctx, |ui| {
             ScrollArea::horizontal().show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -869,74 +1289,100 @@ impl eframe::App for GeanyApp {
                         let a = self.active == Some(i);
                         let mut l = d.name.clone();
                         if d.modified { l.push_str(" ●"); }
-                        if ui.selectable_label(a, l).clicked() { self.active = Some(i); self.fold.parse(&d.content); }
+                        if ui.selectable_label(a, l).clicked() {
+                            self.active = Some(i);
+                            let content = self.docs[i].content.clone();
+                            self.fold.parse(&content);
+                        }
                     }
                     if ui.button("+").clicked() { self.new_doc(); }
                 });
             });
             ui.separator();
-            
+
             if self.show_find {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         ui.label("🔍 Find:");
                         TextEdit::singleline(&mut self.find.search).desired_width(150.0).show(ui);
-                        if ui.button("Find").clicked() { if let Some(i) = self.active { let r = self.find.search(&self.docs[i].content); self.log(format!("Found {} matches", r.len())); } }
+                        if ui.button("Find").clicked()
+                            && let Some(i) = self.active {
+                                let r = self.find.search(&self.docs[i].content);
+                                self.log(format!("Found {} matches", r.len()));
+                            }
                         ui.separator();
                         ui.label("↔ Replace:");
                         TextEdit::singleline(&mut self.find.replace).desired_width(150.0).show(ui);
-                        if ui.button("Replace All").clicked() { if let Some(i) = self.active { self.docs[i].content = self.find.replace(&self.docs[i].content); } }
+                        if ui.button("Replace All").clicked()
+                            && let Some(i) = self.active {
+                                self.docs[i].content = self.find.replace(&self.docs[i].content);
+                                let content = self.docs[i].content.clone();
+                                self.fold.parse(&content);
+                            }
                         if ui.button("✕").clicked() { self.show_find = false; }
                     });
                 });
                 ui.separator();
             }
-            
-            if let Some(i) = self.active {
-                if let Some(d) = self.docs.get_mut(i) {
+
+            if let Some(i) = self.active
+                && let Some(d) = self.docs.get_mut(i) {
                     ui.horizontal(|ui| {
                         ui.label(format!("📝 {}", d.ft.name()));
                         ComboBox::from_id_salt("ft").selected_text(d.ft.name()).show_ui(ui, |ui| {
-                            for ft in [Filetype::Rust, Filetype::C, Filetype::Cpp, Filetype::Python, Filetype::JavaScript, Filetype::TypeScript, Filetype::Html, Filetype::Css, Filetype::Json, Filetype::PlainText] { ui.selectable_value(&mut d.ft, ft, ft.name()); }
+                            for ft in [
+                                Filetype::Rust, Filetype::C, Filetype::Cpp, Filetype::Python,
+                                Filetype::JavaScript, Filetype::TypeScript, Filetype::Html,
+                                Filetype::Css, Filetype::Json, Filetype::PlainText,
+                            ] {
+                                ui.selectable_value(&mut d.ft, ft, ft.name());
+                            }
                         });
                         ui.separator();
                         ui.label(format!("Ln {}, Col {}", d.cursor_line, d.cursor_col));
                         if d.modified { ui.label(RichText::new("●").color(Color32::from_rgb(255, 200, 0))); }
-                        if ui.button("✨ Complete").clicked() { let s = SymbolParser::parse(&d.content, d.ft); self.completer.trigger(&d.content, d.ft, &SymbolParser::names(&s)); }
+                        if ui.button("✨ Complete").clicked() {
+                            let (content, ft) = (d.content.clone(), d.ft);
+                            let syms = SymbolParser::parse(&content, ft);
+                            self.completer.trigger(&content, ft, &SymbolParser::names(&syms));
+                        }
                     });
                     ui.separator();
-                    
+
+                    let line_numbers = self.line_numbers;
+                    let word_wrap = self.word_wrap;
                     ScrollArea::vertical().show(ui, |ui| {
-                        ui.horizontal(ui, |ui| {
-                            if self.line_numbers {
+                        ui.horizontal(|ui| {
+                            if line_numbers {
                                 ui.vertical(|ui| {
                                     ui.set_width(50.0);
                                     let lines = d.content.lines().count().max(1);
-                                    for i in 1..=lines {
-                                        let vlines = self.fold.get_visual_lines(lines);
-                                        if let Some(vl) = vlines.get(i - 1) {
-                                            if !vl.visible { ui.label(RichText::new("...").small().color(Color32::GRAY)); }
-                                            else {
-                                                // FOLD ICON
+                                    let vlines = self.fold.get_visual_lines(lines);
+                                    for ln in 1..=lines {
+                                        if let Some(vl) = vlines.get(ln - 1) {
+                                            if !vl.visible {
+                                                ui.label(RichText::new("...").small().color(Color32::GRAY));
+                                            } else {
                                                 if vl.is_fold_start {
                                                     let txt = if vl.fold_collapsed { "▶" } else { "▼" };
-                                                    let r = ui.put(ui.available_rect().expand(2.0), egui::Button::new(txt).small());
+                                                    let r = ui.put(ui.available_rect_before_wrap().expand(2.0), egui::Button::new(txt).small());
                                                     if r.clicked() { self.fold.toggle(vl.line); }
                                                 }
-                                                let clr = if i == d.cursor_line { self.theme_colors.line_highlight } else { Color32::TRANSPARENT };
-                                                ui.label(RichText::new(format!("{:>4}", i)).small().monospace().color(Color32::GRAY));
+                                                ui.label(RichText::new(format!("{:>4}", ln)).small().monospace().color(Color32::GRAY));
                                             }
                                         }
                                     }
                                 });
                                 ui.separator();
                             }
-                            
-                            // BRACKET HIGHLIGHT TEST
+
                             self.bracket = BracketHighlight::find(&d.content, d.content.len().min(100));
-                            
+
                             let mut text = d.content.clone();
-                            TextEdit::multiline(&mut text).font(FontId::monospace(14.0)).desired_width(if self.word_wrap { 800.0 } else { f32::INFINITY }).show(ui);
+                            TextEdit::multiline(&mut text)
+                                .font(FontId::monospace(14.0))
+                                .desired_width(if word_wrap { 800.0 } else { f32::INFINITY })
+                                .show(ui);
                             if text != d.content {
                                 self.macros.record(MacroActionKind::Insert, Some(text.clone()));
                                 d.content = text;
@@ -946,65 +1392,269 @@ impl eframe::App for GeanyApp {
                         });
                     });
                 }
-            }
         });
-        
-        // COMPLETION POPUP
+
+        // Completion popup
         if self.completer.show && !self.completer.items.is_empty() {
-            Window::new("Completions").collapsible(false).resizable(false).always_auto_resize().anchor(egui::Align2::LEFT_BOTTOM, [50.0, 400.0]).show(ctx, |ui| {
-                for (i, item) in self.completer.items.iter().enumerate() {
-                    let sel = i == self.completer.selected;
-                    ui.horizontal(|ui| { ui.label(RichText::new(item.kind.icon()).color(item.kind.color())); ui.label(if sel { RichText::new(&item.label).strong() } else { RichText::new(&item.label) }); });
-                    ui.label(RichText::new(&item.detail).small().color(Color32::GRAY));
-                }
-                ui.separator();
-                ui.label("↑↓ Navigate  Enter Insert  Esc Close");
-            });
+            Window::new("Completions")
+                .collapsible(false)
+                .resizable(false)
+                .auto_sized()
+                .anchor(egui::Align2::LEFT_BOTTOM, [50.0, 400.0])
+                .show(ctx, |ui| {
+                    for (i, item) in self.completer.items.iter().enumerate() {
+                        let sel = i == self.completer.selected;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(item.kind.icon()).color(item.kind.color()));
+                            ui.label(if sel { RichText::new(&item.label).strong() } else { RichText::new(&item.label) });
+                        });
+                        ui.label(RichText::new(&item.detail).small().color(Color32::GRAY));
+                    }
+                    ui.separator();
+                    ui.label("↑↓ Navigate  Enter Insert  Esc Close");
+                });
         }
-        
-        // STATUS BAR
+
+        // Status bar
         TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if let Some(d) = self.docs.get(self.active?) { ui.label(RichText::new(&d.name).small().strong()); ui.separator(); ui.label(RichText::new(format!("Ln {}, Col {}", d.cursor_line, d.cursor_col)).small()); ui.separator(); ui.label(RichText::new(d.ft.name()).small()); }
-                if let Some(ref p) = self.project { ui.separator(); ui.label(RichText::new(format!("📁 {}", p.name)).small().color(Color32::from_rgb(200, 150, 100)); }
-                if self.macros.recording { ui.separator(); ui.label(RichText::new("⏺ REC").small().color(Color32::from_rgb(255, 100, 100)); }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(format!("{} folds", self.fold.regions.len())).small().color(Color32::GRAY)); ui.separator(); ui.label(RichText::new("Geany-Rs v0.6.0").small().color(Color32::GRAY)); });
+                if let Some(i) = self.active
+                    && let Some(d) = self.docs.get(i) {
+                        ui.label(RichText::new(&d.name).small().strong());
+                        ui.separator();
+                        ui.label(RichText::new(format!("Ln {}, Col {}", d.cursor_line, d.cursor_col)).small());
+                        ui.separator();
+                        ui.label(RichText::new(d.ft.name()).small());
+                    }
+                if let Some(p) = self.project.as_ref() {
+                    ui.separator();
+                    ui.label(RichText::new(format!("📁 {}", p.name)).small().color(Color32::from_rgb(200, 150, 100)));
+                }
+                if self.macros.recording {
+                    ui.separator();
+                    ui.label(RichText::new("⏺ REC").small().color(Color32::from_rgb(255, 100, 100)));
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{} folds", self.fold.regions.len())).small().color(Color32::GRAY));
+                    ui.separator();
+                    ui.label(RichText::new(format!("Geany-Rs v{}", VERSION)).small().color(Color32::GRAY));
+                });
             });
         });
-        
-        // MESSAGES
+
+        // Messages panel
         TopBottomPanel::bottom("messages").resizable(true).default_height(80.0).show(ctx, |ui| {
-            ui.horizontal(|ui| { ui.label("📋"); if ui.button("Clear").clicked() { self.messages.clear(); } });
+            ui.horizontal(|ui| {
+                ui.label("📋");
+                if ui.button("Clear").clicked() { self.messages.clear(); }
+            });
             ui.separator();
             ScrollArea::vertical().show(ui, |ui| { for m in &self.messages { ui.label(m); } });
         });
-        
-        // TERMINAL
+
+        // Terminal panel
         if self.terminal.visible {
             TopBottomPanel::bottom("terminal").resizable(true).default_height(150.0).show(ctx, |ui| {
-                ui.horizontal(|ui| { ui.label("🖥 Terminal:"); if ui.button("Clear").clicked() { self.terminal.history.clear(); } });
-                ui.separator();
-                ScrollArea::vertical().show(ui, |ui| { ui.label(RichText::new(self.terminal.history.join("\n")).monospace().size(12.0)); });
-                ui.separator();
-                ui.horizontal(|ui| { ui.label("$"); let r = TextEdit::singleline(&mut self.terminal.input).show(ui); if r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { self.terminal.exec(&self.terminal.input, self); self.terminal.input.clear(); } });
-            });
-        }
-        
-        // GOTO LINE
-        if self.show_goto {
-            Window::new("Go to Line").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label("Line:");
-                TextEdit::singleline(&mut self.goto_line).desired_width(100.0).request_focus().show(ui);
                 ui.horizontal(|ui| {
-                    if ui.button("Go").clicked() { if let Ok(l) = self.goto_line.parse::<usize>() { if let Some(d) = self.docs.get_mut(self.active?) { d.cursor_line = l; } } self.show_goto = false; self.goto_line.clear(); }
-                    if ui.button("Cancel").clicked() { self.show_goto = false; self.goto_line.clear(); }
+                    ui.label("🖥 Terminal:");
+                    if ui.button("Clear").clicked() { self.terminal.history.clear(); }
+                });
+                ui.separator();
+                ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(RichText::new(self.terminal.history.join("\n")).monospace().size(12.0));
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("$");
+                    let r = TextEdit::singleline(&mut self.terminal.input).show(ui);
+                    if r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let input = std::mem::take(&mut self.terminal.input);
+                        let mut terminal = std::mem::take(&mut self.terminal);
+                        terminal.exec(&input, self);
+                        self.terminal = terminal;
+                    }
                 });
             });
+        }
+
+        // Go to line dialog
+        if self.show_goto {
+            Window::new("Go to Line")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("Line:");
+                    TextEdit::singleline(&mut self.goto_line).desired_width(100.0).show(ui).response.request_focus();
+                    ui.horizontal(|ui| {
+                        if ui.button("Go").clicked() {
+                            if let Ok(l) = self.goto_line.parse::<usize>()
+                                && let Some(i) = self.active
+                                    && let Some(d) = self.docs.get_mut(i) { d.cursor_line = l; }
+                            self.show_goto = false;
+                            self.goto_line.clear();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_goto = false;
+                            self.goto_line.clear();
+                        }
+                    });
+                });
         }
     }
 }
 
-fn main() {
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_min_inner_size([800.0, 600.0]).with_title("Geany-Rs v0.6.0 - Complete IDE"), ..Default::default() };
-    eframe::run_native("Geany-Rs", options, Box::new(|cc| Ok(Box::new(GeanyApp::new(cc))))).unwrap();
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1400.0, 900.0])
+            .with_min_inner_size([800.0, 600.0])
+            .with_title(format!("Geany-Rs v{} - Rust IDE", VERSION)),
+        ..Default::default()
+    };
+    eframe::run_native("Geany-Rs", options, Box::new(|cc| Ok(Box::new(GeanyApp::new(cc)))))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filetype_detection() {
+        assert_eq!(Filetype::from_ext("rs"), Filetype::Rust);
+        assert_eq!(Filetype::from_ext("CPP"), Filetype::Cpp);
+        assert_eq!(Filetype::from_ext("tsx"), Filetype::TypeScript);
+        assert_eq!(Filetype::from_ext("unknown"), Filetype::PlainText);
+    }
+
+    #[test]
+    fn fold_parse_balanced_braces() {
+        let src = "fn a() {\n    let x = {\n        1\n    };\n}\n";
+        let mut f = FoldState::new();
+        f.parse(src);
+        // Two blocks open: the function body and the inner `let x = { ... }`.
+        assert_eq!(f.regions.len(), 2);
+        // Outer block starts at the fn line (0), inner at the let line (1).
+        assert!(f.regions.iter().any(|r| r.start == 0));
+        assert!(f.regions.iter().any(|r| r.start == 1));
+        // All regions should be properly closed (end < start only invalid).
+        for r in &f.regions {
+            assert!(r.end >= r.start, "region end before start: {r:?}");
+        }
+    }
+
+    #[test]
+    fn fold_parse_does_not_underflow_on_more_closes_than_opens() {
+        // A line with more closing braces than opening ones must not panic.
+        let src = "fn a() {\n    if c { x } }\n}\n}\n";
+        let mut f = FoldState::new();
+        f.parse(src);
+        for r in &f.regions {
+            assert!(r.end >= r.start);
+        }
+    }
+
+    #[test]
+    fn fold_toggle_and_visibility() {
+        let src = "fn a() {\n    b\n    c\n}\n";
+        let mut f = FoldState::new();
+        f.parse(src);
+        let start = f.regions[0].start;
+        f.toggle(start);
+        let vlines = f.get_visual_lines(4);
+        // The fold start line stays visible; lines strictly inside are hidden.
+        assert!(vlines[start].visible);
+        assert!(vlines[start].is_fold_start);
+        assert!(!vlines[start + 1].visible);
+    }
+
+    #[test]
+    fn bracket_matching_finds_pair() {
+        let s = "fn a() { b }";
+        // Cursor on the opening brace at index 7.
+        let b = BracketHighlight::find(s, 7).expect("should find match");
+        assert_eq!(s.chars().nth(b.open_pos.unwrap()), Some('{'));
+        assert_eq!(s.chars().nth(b.close_pos.unwrap()), Some('}'));
+    }
+
+    #[test]
+    fn completion_matches_prefix() {
+        let mut ac = AutoCompleter::new();
+        // trigger extracts the trailing word ("fn") from the buffer.
+        ac.trigger("let x = fn", Filetype::Rust, &[]);
+        assert!(ac.items.iter().any(|i| i.label == "fn"));
+        assert!(ac.show);
+    }
+
+    #[test]
+    fn completion_navigation_wraps() {
+        let mut ac = AutoCompleter::new();
+        ac.trigger("fn", Filetype::Rust, &[]);
+        assert!(!ac.items.is_empty());
+        ac.selected = 0;
+        ac.prev(); // wrap to last
+        assert_eq!(ac.selected, ac.items.len() - 1);
+        ac.next(); // wrap to first
+        assert_eq!(ac.selected, 0);
+    }
+
+    #[test]
+    fn symbol_parser_finds_rust_items() {
+        let src = "struct Foo;\nfn bar() {}\nenum Baz { A }\n";
+        let syms = SymbolParser::parse(src, Filetype::Rust);
+        let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Foo"));
+        assert!(names.contains(&"bar"));
+        assert!(names.contains(&"Baz"));
+    }
+
+    #[test]
+    fn find_replace_regex_and_case() {
+        let mut fr = FindReplace::new();
+        fr.search = "foo".to_string();
+        fr.case_sens = false;
+        // search() returns the indices of matching lines, not match count.
+        let hits = fr.search("Foo foo FOO\nnothing here\nfoo again");
+        assert_eq!(hits, vec![0, 2]);
+        fr.replace = "bar".to_string();
+        assert_eq!(fr.replace("Foo foo"), "bar bar");
+    }
+
+    #[test]
+    fn whole_word_find() {
+        let mut fr = FindReplace::new();
+        fr.search = "is".to_string();
+        fr.whole_word = true;
+        let hits = fr.search("this is island");
+        assert_eq!(hits.len(), 1); // only the standalone "is"
+    }
+
+    #[test]
+    fn macro_record_and_replay() {
+        let mut mm = MacroManager::new();
+        mm.start();
+        mm.record(MacroActionKind::Insert, Some("hi".to_string()));
+        mm.record(MacroActionKind::NewLine, None);
+        mm.stop();
+        let out = mm.execute("base ");
+        assert_eq!(out, "base hi\n");
+    }
+
+    #[test]
+    fn project_roundtrip() {
+        let p = GeanyProject::default();
+        let tmp = std::env::temp_dir().join("geany_rs_test.geany");
+        p.save(tmp.to_str().unwrap()).unwrap();
+        let loaded = GeanyProject::load(tmp.to_str().unwrap()).unwrap();
+        assert_eq!(loaded.name, p.name);
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn build_expand_substitutes_file_and_name() {
+        let cmd = "gcc \"{file}\" -o \"{name}\"";
+        let expanded = BuildSystem::expand(cmd, &Some("/tmp/main.c".to_string()));
+        assert_eq!(expanded, "gcc \"/tmp/main.c\" -o \"main\"");
+    }
+}
+

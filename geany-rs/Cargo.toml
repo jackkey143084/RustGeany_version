@@ -1,20 +1,47 @@
 [package]
 name = "geany-rs"
-version = "0.1.0"
+version = "0.6.1"
 edition = "2024"
-description = "A fast and lightweight IDE - Built with Rust and egui"
+description = "A fast and lightweight IDE built with Rust and egui"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/jackkey143084/RustGeany_version"
+keywords = ["ide", "editor", "egui", "geany"]
+categories = ["development-tools", "gui"]
 
 [dependencies]
-eframe = "0.32"
+eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui = "0.32"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-parking_lot = "0.12"
 dirs = "6"
 rfd = "0.15"           # Native file dialogs
 regex = "1"            # For find/replace and symbol parsing
 whoami = "1"           # For terminal username
 
+[profile.dev]
+# Full debug info for the entire egui dependency tree bloats target/ to many
+# GB. With `debug = 0` no per-variable debug info is emitted, which shrinks
+# every dependency rlib and the final binary dramatically. Backtraces still
+# show function names via the symbol table.
+debug = 0
+# The incremental cache adds hundreds of MB and many small files; turn it
+# off so target/ stays small. (Re-enable locally if you want faster rebuilds.)
+incremental = false
+# Strip the symbol table from the dev binary to further cut on-disk size.
+strip = true
+
+[profile.test]
+debug = 0
+incremental = false
+strip = true
+
 [profile.release]
 opt-level = 3
 lto = true
+# Drop symbol tables from the shipped binary to minimize its on-disk size.
+strip = true
+codegen-units = 1
+
+[lints.clippy]
+collapsible_if = "warn"
+field_reassign_with_default = "warn"

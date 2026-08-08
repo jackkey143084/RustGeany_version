@@ -53,13 +53,34 @@ cargo run --release
 
 ## Architecture
 
+The codebase is split into focused modules under `src/`:
+
 ```
 geany-rs/
 ├── Cargo.toml
 ├── README.md
 └── src/
-    ├── main.rs       # Application: UI, editor, panels, and all subsystems
-    └── example.rs    # Sample buffer loaded on first launch
+    ├── lib.rs          # Module declarations + re-exports + VERSION
+    ├── main.rs         # Binary entry point (eframe::run_native)
+    ├── app.rs          # GeanyApp state + eframe::App impl (all UI rendering)
+    ├── menu.rs         # Menu bar, dropdowns, SidebarTab/Menu enums
+    ├── document.rs     # Document (open buffer) model
+    ├── filetype.rs     # Filetype enum + extension detection
+    ├── themes.rs       # Theme + ThemeColors palettes
+    ├── syntax.rs       # Per-language keyword/type/builtin tables
+    ├── folding.rs      # FoldState: brace-based fold regions + visibility
+    ├── brackets.rs     # BracketHighlight: matching bracket finder
+    ├── completion.rs   # AutoCompleter + CompletionItem
+    ├── symbols.rs      # SymbolParser (outline: fn/struct/enum/...)
+    ├── macros.rs       # MacroManager: record/playback
+    ├── plugins.rs      # Built-in plugin registry
+    ├── find_replace.rs # Find & replace (regex, case, whole-word)
+    ├── build_system.rs # Per-language build/run commands + expansion
+    ├── terminal.rs     # Built-in terminal emulator
+    ├── project.rs      # GeanyProject (.geany load/save)
+    ├── file_dialogs.rs # rfd wrappers (open/save/pick folder)
+    ├── tests.rs        # Unit tests (logic-only)
+    └── example.rs      # Sample buffer loaded on first launch
 ```
 
 ## Technology stack
